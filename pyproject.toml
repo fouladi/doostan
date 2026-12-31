@@ -6,15 +6,15 @@ maintainers = [
     { name = "Farhad Fouladi", email = "fouladi@gmx.de" },
 ]
 license = "MIT"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 description = "Doostan - A terminal tool (command line) for managing addresses."
 readme = "README.md"
 dependencies = [
     "colored~=2.3",
     "duckdb~=2.0",
     "duckdb-engine~=0.17",
-    "sqlalchemy~=2.0",
-    "textual~=3.0",
+    "sqlalchemy~=2.1",
+    "textual~=8.2",
 ]
 
 [project.urls]
