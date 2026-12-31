@@ -8,6 +8,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-31
+
+### Changed
+* Redesigned the Textual UI: a `doostan` colour theme (switchable through the
+  command palette, `ctrl+p`), bordered `Selected` / `Search` / `Files` panels,
+  a two-column address form with labelled fields, a result count and active
+  search in the table border, and calmer dialogs.
+* `/` focuses the search field. `Enter` submits the address and file forms.
+* The delete confirmation focuses `Cancel` by default.
+* `r` (refresh) keeps the current selection and is no longer shown in the footer.
+* Code uses Python 3.15 features: lazy import of the TUI in `doostan.py`
+  (PEP 810), `frozendict` constants (PEP 814). Removed obsolete
+  `from __future__ import annotations` imports.
+
+### Fixed
+* Selecting a format in the sidebar `Import…`/`Export…` menus crashed with
+  Textual 8 (`Select.BLANK` is now `Select.NULL`).
+* Names, notes and other values containing markup characters such as `[/]`
+  crashed or garbled the table, details panel, dialogs and notifications.
+
+### Removed
+* Unused code: `doost/address_view.py` (old terminal table printer) and the
+  `colored` dependency, `DEFAULT_BG_COLOR`, `db.get_address_by_id`,
+  `db.get_addresses_by_name`, `db.get_addresses_by_email`,
+  `db.get_addresses_by_phone`, `db.delete_address_by_name`,
+  `db.create_database`, the `is_strict` filter option,
+  `AddressService.get_address`, `AddressService.initialize_database`,
+  `AddressFilters.has_filters`, and the SQLite-era `birthday` column migration.
+* Friendly error message when Textual is not installed. Textual is a required
+  dependency and is installed with the package.
+
 ## [2.0.0] - 2026-11-05
 
 ### Refactored

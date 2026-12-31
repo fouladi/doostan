@@ -1,15 +1,17 @@
-from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import ClassVar, Literal
 
+from rich.text import Text
 from textual import events, work
 from textual.app import App, ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.color import Gradient
 from textual.containers import Grid, Horizontal, Vertical
+from textual.content import Content
 from textual.screen import ModalScreen
+from textual.theme import Theme
 from textual.widgets import Button, DataTable, Footer, Header, Input, Label, ProgressBar, Select, Static
 from textual.worker import Worker, WorkerState
 
@@ -17,41 +19,67 @@ from doost.address import Address, format_birthday, parse_birthday
 from doost.plugins.io import ProgressCallback
 from doost.services import AddressFilters, AddressService
 
+type FileAction = Literal["import", "export"]
+
+DOOSTAN_THEME = Theme(
+    name="doostan",
+    primary="#f2b84b",
+    secondary="#5fd0b3",
+    accent="#f07f4f",
+    foreground="#f3efe6",
+    background="#101319",
+    surface="#171d26",
+    panel="#1f2834",
+    success="#5fd0b3",
+    warning="#f2b84b",
+    error="#f0646f",
+    dark=True,
+)
 TRANSFER_PROGRESS_GRADIENT = Gradient.from_colors("#f2b84b", "#f07f4f", "#5fd0b3", quality=80)
-FILTER_FIELD_OPTIONS = [
-    ("Full name", "name"),
+FILTER_FIELD_OPTIONS = (
+    ("Name", "name"),
     ("Email", "email"),
     ("Birthday", "birthday"),
     ("Phone", "phone"),
     ("Mobile", "mobile"),
     ("Address", "address"),
     ("Custom", "custom"),
-]
-FILTER_FIELD_PLACEHOLDERS = {
-    "name": "Full name contains...",
-    "email": "Email contains...",
-    "birthday": "Birthday: YYYY-MM-DD",
-    "phone": "Phone contains...",
-    "mobile": "Mobile contains...",
-    "address": "Address contains...",
-    "custom": "Custom contains...",
-}
+)
+FILTER_FIELD_LABELS: frozendict[str, str] = frozendict((value, label) for label, value in FILTER_FIELD_OPTIONS)
+FILTER_FIELD_PLACEHOLDERS: frozendict[str, str] = frozendict(
+    name="Name contains…",
+    email="Email contains…",
+    birthday="YYYY-MM-DD",
+    phone="Phone contains…",
+    mobile="Mobile contains…",
+    address="Address contains…",
+    custom="Custom contains…",
+)
+DEFAULT_FILTER_FIELD = "name"
+EMPTY_VALUE = Content.styled("—", "dim")
 
 
-def format_address_details(entry: Address) -> str:
-    return "\n".join(
-        [
-            f"ID: {entry.id}",
-            f"Name: {entry.name}",
-            f"Email: {entry.email}",
-            f"Birthday: {format_birthday(entry.birthday) or '-'}",
-            f"Phone: {entry.phone or '-'}",
-            f"Mobile: {entry.mobile or '-'}",
-            f"Address: {entry.address or '-'}",
-            f"Custom: {entry.custom or '-'}",
-            f"Notes: {entry.notes or '-'}",
-        ]
+def format_address_details(entry: Address) -> Content:
+    """Render an address as aligned label/value lines.
+
+    Values are inserted as plain text, so user data such as ``[b]`` is never parsed as markup.
+    """
+    rows = (
+        ("Name", entry.name),
+        ("Email", entry.email),
+        ("Birthday", format_birthday(entry.birthday)),
+        ("Phone", entry.phone),
+        ("Mobile", entry.mobile),
+        ("Address", entry.address),
+        ("Custom", entry.custom),
+        ("Notes", entry.notes),
+        ("ID", str(entry.id or "")),
     )
+    return Content("\n").join(Content.assemble((f"{label:<9}", "dim"), value or EMPTY_VALUE) for label, value in rows)
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}es"
 
 
 @dataclass(slots=True, frozen=True)
@@ -74,24 +102,26 @@ class FileActionData:
 
 @dataclass(slots=True, frozen=True)
 class FileActionOutcome:
-    action: str
+    action: FileAction
     path: Path
-    file_format: str
 
 
 class AddressDetailScreen(ModalScreen[None]):
-    BINDINGS = [Binding("escape", "cancel", "Close")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Close")]
 
     def __init__(self, entry: Address) -> None:
         super().__init__()
         self.entry = entry
 
     def compose(self) -> ComposeResult:
-        with Grid(id="modal-dialog", classes="details-dialog"):
-            yield Label(self.entry.name, id="modal-title")
+        with Vertical(id="modal-dialog", classes="details-dialog"):
+            yield Label(Content(self.entry.name), id="modal-title")
             yield Static(format_address_details(self.entry), id="detail-content")
             with Horizontal(classes="dialog-buttons"):
                 yield Button("Close", id="close", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#close", Button).focus()
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -102,17 +132,23 @@ class AddressDetailScreen(ModalScreen[None]):
 
 
 class ConfirmScreen(ModalScreen[bool]):
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, question: str) -> None:
+    def __init__(self, question: Content) -> None:
         super().__init__()
         self.question = question
 
     def compose(self) -> ComposeResult:
-        with Grid(id="modal-dialog", classes="confirm-dialog"):
+        with Vertical(id="modal-dialog", classes="confirm-dialog"):
             yield Label(self.question, id="modal-title")
-            yield Button("Delete", id="confirm", variant="error")
-            yield Button("Cancel", id="cancel", variant="primary")
+            yield Static("This cannot be undone.", classes="dialog-hint")
+            with Horizontal(classes="dialog-buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Delete", id="confirm", variant="error")
+
+    def on_mount(self) -> None:
+        # Focus the harmless choice so a stray Enter does not delete data.
+        self.query_one("#cancel", Button).focus()
 
     def action_cancel(self) -> None:
         self.dismiss(False)
@@ -122,37 +158,36 @@ class ConfirmScreen(ModalScreen[bool]):
 
 
 class AddressFormScreen(ModalScreen[AddressFormData | None]):
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Cancel")]
 
     def __init__(self, title: str, entry: Address | None = None) -> None:
         super().__init__()
         self.screen_title = title
         self.entry = entry
 
+    def _field(self, field_id: str, label: str, value: str, placeholder: str = "") -> Input:
+        field_input = Input(value=value, placeholder=placeholder, id=f"address-{field_id}")
+        field_input.border_title = label
+        return field_input
+
     def compose(self) -> ComposeResult:
-        with Grid(id="modal-dialog", classes="address-form"):
+        entry = self.entry
+        with Vertical(id="modal-dialog", classes="address-form"):
             yield Label(self.screen_title, id="modal-title")
-            yield Input(value=self.entry.name if self.entry else "", placeholder="Full name", id="address-name")
-            yield Input(value=self.entry.email if self.entry else "", placeholder="Email", id="address-email")
-            yield Input(
-                value=format_birthday(self.entry.birthday) if self.entry else "",
-                placeholder="Birthday (YYYY-MM-DD)",
-                id="address-birthday",
-            )
-            yield Input(value=self.entry.phone if self.entry else "", placeholder="Phone", id="address-phone")
-            yield Input(value=self.entry.mobile if self.entry else "", placeholder="Mobile", id="address-mobile")
-            yield Input(
-                value=self.entry.address if self.entry else "", placeholder="Postal address", id="address-address"
-            )
-            yield Input(
-                value=self.entry.custom if self.entry else "",
-                placeholder="Custom: client;family",
-                id="address-custom",
-            )
-            yield Input(value=self.entry.notes if self.entry else "", placeholder="Notes", id="address-notes")
+            with Grid(classes="form-grid"):
+                yield self._field("name", "Name *", entry.name if entry else "")
+                yield self._field("email", "Email *", entry.email if entry else "")
+                yield self._field(
+                    "birthday", "Birthday", format_birthday(entry.birthday) if entry else "", "YYYY-MM-DD"
+                )
+                yield self._field("phone", "Phone", entry.phone if entry else "")
+                yield self._field("mobile", "Mobile", entry.mobile if entry else "")
+                yield self._field("custom", "Custom", entry.custom if entry else "", "client;family")
+                yield self._field("address", "Postal address", entry.address if entry else "")
+                yield self._field("notes", "Notes", entry.notes if entry else "")
             with Horizontal(classes="dialog-buttons"):
-                yield Button("Save", id="save", variant="success")
-                yield Button("Cancel", id="cancel", variant="primary")
+                yield Button("Cancel", id="cancel")
+                yield Button("Save", id="save", variant="primary")
 
     def on_mount(self) -> None:
         self.query_one("#address-name", Input).focus()
@@ -160,28 +195,31 @@ class AddressFormScreen(ModalScreen[AddressFormData | None]):
     def action_cancel(self) -> None:
         self.dismiss(None)
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self._submit()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
             self.dismiss(None)
             return
+        self._submit()
 
-        name = self.query_one("#address-name", Input).value.strip()
-        email = self.query_one("#address-email", Input).value.strip()
-        birthday_text = self.query_one("#address-birthday", Input).value.strip()
-        phone = self.query_one("#address-phone", Input).value.strip()
-        mobile = self.query_one("#address-mobile", Input).value.strip()
-        postal_address = self.query_one("#address-address", Input).value.strip()
-        custom = self.query_one("#address-custom", Input).value.strip()
-        notes = self.query_one("#address-notes", Input).value.strip()
+    def _value(self, field_id: str) -> str:
+        return self.query_one(f"#address-{field_id}", Input).value.strip()
 
+    def _submit(self) -> None:
+        name = self._value("name")
+        email = self._value("email")
         if not name or not email:
             self.notify("Name and email are required.", severity="error")
             return
 
         try:
-            birthday = parse_birthday(birthday_text)
+            birthday = parse_birthday(self._value("birthday"))
         except ValueError:
             self.notify("Birthday must use YYYY-MM-DD.", severity="error")
+            self.query_one("#address-birthday", Input).focus()
             return
 
         self.dismiss(
@@ -189,17 +227,17 @@ class AddressFormScreen(ModalScreen[AddressFormData | None]):
                 name=name,
                 email=email,
                 birthday=birthday,
-                address=postal_address,
-                phone=phone,
-                mobile=mobile,
-                custom=custom,
-                notes=notes,
+                address=self._value("address"),
+                phone=self._value("phone"),
+                mobile=self._value("mobile"),
+                custom=self._value("custom"),
+                notes=self._value("notes"),
             )
         )
 
 
 class FileActionScreen(ModalScreen[FileActionData | None]):
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Cancel")]
 
     def __init__(
         self,
@@ -221,16 +259,18 @@ class FileActionScreen(ModalScreen[FileActionData | None]):
 
     def compose(self) -> ComposeResult:
         options = [(file_format.upper(), file_format) for file_format in self.formats]
-        default_format = self.formats[0]
 
-        with Grid(id="modal-dialog", classes="file-form"):
+        with Vertical(id="modal-dialog", classes="file-form"):
             yield Label(self.screen_title, id="modal-title")
             if self.fixed_format is None:
-                yield Select(options, allow_blank=False, value=default_format, id="file-format")
-            yield Input(value=self.default_path, placeholder=self._path_placeholder(), id="file-path")
+                yield Label("Format", classes="field-label")
+                yield Select(options, allow_blank=False, value=self.formats[0], id="file-format")
+            path_input = Input(value=self.default_path, placeholder=self._path_placeholder(), id="file-path")
+            path_input.border_title = "File path"
+            yield path_input
             with Horizontal(classes="dialog-buttons"):
-                yield Button("Run", id="submit", variant="success")
-                yield Button("Cancel", id="cancel", variant="primary")
+                yield Button("Cancel", id="cancel")
+                yield Button("Run", id="submit", variant="primary")
 
     def on_mount(self) -> None:
         self.query_one("#file-path", Input).focus()
@@ -238,11 +278,17 @@ class FileActionScreen(ModalScreen[FileActionData | None]):
     def action_cancel(self) -> None:
         self.dismiss(None)
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self._submit()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
             self.dismiss(None)
             return
+        self._submit()
 
+    def _submit(self) -> None:
         file_format = self.fixed_format or str(self.query_one("#file-format", Select).value)
         path = self.query_one("#file-path", Input).value.strip()
 
@@ -261,9 +307,9 @@ class FileTransferProgressScreen(ModalScreen[None]):
         self.pending_message = pending_message
 
     def compose(self) -> ComposeResult:
-        with Grid(id="modal-dialog", classes="progress-dialog"):
+        with Vertical(id="modal-dialog", classes="progress-dialog"):
             yield Label(self.screen_title, id="modal-title")
-            yield Static(self.subtitle, id="progress-subtitle")
+            yield Static(Content(self.subtitle), id="progress-subtitle")
             yield ProgressBar(total=None, id="transfer-progress", gradient=TRANSFER_PROGRESS_GRADIENT)
             yield Static(self.pending_message, id="progress-status")
 
@@ -285,10 +331,11 @@ class FileTransferProgressScreen(ModalScreen[None]):
 class DoostanApp(App[None]):
     CSS_PATH = "tui.tcss"
     TITLE = "Doostan"
-    SUB_TITLE = "Address book manager"
-    BINDINGS = [
+    SUB_TITLE = "Address book"
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit"),
-        Binding("r", "refresh", "Refresh"),
+        Binding("slash", "focus_search", "Search", key_display="/"),
+        Binding("r", "refresh", "Refresh", show=False),
         Binding("a", "add_address", "Add"),
         Binding("e", "edit_address", "Edit"),
         Binding("d", "delete_address", "Delete"),
@@ -308,26 +355,25 @@ class DoostanApp(App[None]):
     def compose(self) -> ComposeResult:
         file_menu_options = [(file_format.upper(), file_format) for file_format in self.service.available_formats()]
 
-        yield Header(show_clock=True)
+        yield Header(show_clock=True, icon="◆")
         with Horizontal(id="app-shell"):
             with Vertical(id="sidebar"):
-                yield Static("Selected", classes="panel-title")
-                yield Static("No address selected.", id="details", classes="panel-block")
-                yield Static("", id="stats", classes="sidebar-status")
-                yield Static("Find", classes="panel-title")
-                with Horizontal(classes="filter-row"):
-                    yield Select(FILTER_FIELD_OPTIONS, allow_blank=False, value="name", id="filter-field")
-                    yield Input(placeholder=FILTER_FIELD_PLACEHOLDERS["name"], id="filter-value")
-                with Horizontal(classes="sidebar-actions"):
-                    yield Button("Apply", id="apply-filters", variant="primary")
-                    yield Button("Clear", id="clear-filters")
-                with Horizontal(classes="sidebar-actions"):
-                    yield Select(file_menu_options, prompt="Import", id="import-menu", compact=True)
-                    yield Select(file_menu_options, prompt="Export", id="export-menu", compact=True)
+                yield Static("No address selected.", id="details", classes="panel")
+                with Vertical(id="search-panel", classes="panel"):
+                    with Horizontal(classes="filter-row"):
+                        yield Select(
+                            FILTER_FIELD_OPTIONS, allow_blank=False, value=DEFAULT_FILTER_FIELD, id="filter-field"
+                        )
+                        yield Input(placeholder=FILTER_FIELD_PLACEHOLDERS[DEFAULT_FILTER_FIELD], id="filter-value")
+                    with Horizontal(classes="button-row"):
+                        yield Button("Apply", id="apply-filters", variant="primary", compact=True)
+                        yield Button("Clear", id="clear-filters", compact=True)
+                with Horizontal(id="files-panel", classes="panel"):
+                    yield Select(file_menu_options, prompt="Import…", id="import-menu", compact=True)
+                    yield Select(file_menu_options, prompt="Export…", id="export-menu", compact=True)
             with Vertical(id="main-pane"):
-                yield Static("Addresses", classes="panel-title")
                 with Horizontal(id="toolbar"):
-                    yield Button("Add", id="add", variant="success", compact=True)
+                    yield Button("Add", id="add", variant="primary", compact=True)
                     yield Button("Edit", id="edit", compact=True)
                     yield Button("Delete", id="delete", variant="error", compact=True)
                     yield Button("Import", id="toolbar-import", compact=True)
@@ -336,8 +382,14 @@ class DoostanApp(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.service.initialize_database()
+        self.register_theme(DOOSTAN_THEME)
+        self.theme = DOOSTAN_THEME.name
+        self.query_one("#details").border_title = "Selected"
+        self.query_one("#search-panel").border_title = "Search"
+        self.query_one("#files-panel").border_title = "Files"
+
         table = self.query_one("#addresses-table", DataTable)
+        table.border_title = "Addresses"
         table.add_columns("Name", "Email", "Birthday", "Phone", "Mobile", "Custom", "ID")
         table.focus()
         self.refresh_table()
@@ -356,7 +408,7 @@ class DoostanApp(App[None]):
         selected_value = self.query_one("#filter-field", Select).value
         if isinstance(selected_value, str) and selected_value in FILTER_FIELD_PLACEHOLDERS:
             return selected_value
-        return "name"
+        return DEFAULT_FILTER_FIELD
 
     def _sync_filter_placeholder(self) -> None:
         self.query_one("#filter-value", Input).placeholder = FILTER_FIELD_PLACEHOLDERS[self._selected_filter_field()]
@@ -366,54 +418,56 @@ class DoostanApp(App[None]):
             return None
         return next((item for item in self.addresses if item.id == self.selected_address_id), None)
 
-    def _address_id_from_row_key(self, row_key: object) -> int:
-        value = getattr(row_key, "value", row_key)
-        return int(str(value))
-
     def refresh_table(self, preferred_address_id: int | None = None) -> None:
         table = self.query_one("#addresses-table", DataTable)
         self.addresses = self.service.list_addresses(self.current_filters())
         table.clear()
 
         for item in self.addresses:
+            # Text cells keep user data literal; plain str cells would be parsed as markup.
             table.add_row(
-                item.name,
-                item.email,
-                format_birthday(item.birthday),
-                item.phone,
-                item.mobile,
-                item.custom,
-                str(item.id or ""),
+                Text(item.name),
+                Text(item.email),
+                Text(format_birthday(item.birthday)),
+                Text(item.phone),
+                Text(item.mobile),
+                Text(item.custom),
+                Text(str(item.id or ""), style="dim"),
                 key=str(item.id),
             )
 
+        self.selected_address_id = None
         if self.addresses:
-            selected_index = 0
-            if preferred_address_id is not None:
-                selected_index = next(
-                    (index for index, item in enumerate(self.addresses) if item.id == preferred_address_id),
-                    0,
-                )
+            selected_index = next(
+                (index for index, item in enumerate(self.addresses) if item.id == preferred_address_id),
+                0,
+            )
             self.selected_address_id = self.addresses[selected_index].id
             table.move_cursor(row=selected_index, column=0)
-        else:
-            self.selected_address_id = None
 
+        table.border_subtitle = self._table_summary()
         self.refresh_sidebar()
 
+    def _table_summary(self) -> Content:
+        filter_value = self.query_one("#filter-value", Input).value.strip()
+        count = len(self.addresses)
+        if filter_value:
+            field_label = FILTER_FIELD_LABELS[self._selected_filter_field()]
+            return Content.assemble(f"{_plural(count, 'match')} · {field_label} contains ", (filter_value, "bold"))
+        if count == 0:
+            return Content.from_markup("No addresses yet · press [b]a[/b] to add one")
+        return Content(_plural(count, "address"))
+
     def refresh_sidebar(self) -> None:
-        stats = self.query_one("#stats", Static)
+        details = self.query_one("#details", Static)
         entry = self.selected_address()
-        stats.update(f"{len(self.addresses)} address(es) loaded")
+        details.update("No address selected." if entry is None else format_address_details(entry))
 
-        if entry is None:
-            self.query_one("#details", Static).update("No address selected.")
-            return
-
-        self.query_one("#details", Static).update(format_address_details(entry))
+    def action_focus_search(self) -> None:
+        self.query_one("#filter-value", Input).focus()
 
     def action_refresh(self) -> None:
-        self.refresh_table()
+        self.refresh_table(preferred_address_id=self.selected_address_id)
         self.notify("Addresses refreshed.")
 
     def action_add_address(self) -> None:
@@ -433,58 +487,44 @@ class DoostanApp(App[None]):
             self.notify("Select an address first.", severity="warning")
             return
 
-        self.push_screen(ConfirmScreen(f"Delete '{entry.name}'?"), self._handle_delete_result)
+        question = Content.from_markup("Delete [b]$name[/b]?", name=entry.name)
+        self.push_screen(ConfirmScreen(question), self._handle_delete_result)
 
     def action_import_addresses(self) -> None:
-        self.open_import_screen()
-
-    def open_import_screen(self, file_format: str | None = None) -> None:
-        self.push_screen(
-            FileActionScreen(
-                self._file_action_title("Import addresses", file_format),
-                self.service.available_formats(),
-                fixed_format=file_format,
-            ),
-            self._handle_import_result,
-        )
+        self.open_file_screen("import")
 
     def action_export_addresses(self) -> None:
-        self.open_export_screen()
+        self.open_file_screen("export")
 
-    def open_export_screen(self, file_format: str | None = None) -> None:
+    def open_file_screen(self, action: FileAction, file_format: str | None = None) -> None:
+        title = "Import addresses" if action == "import" else "Export current results"
+        if file_format is not None:
+            title = f"{title} ({file_format.upper()})"
+
         self.push_screen(
-            FileActionScreen(
-                self._file_action_title("Export current results", file_format),
-                self.service.available_formats(),
-                fixed_format=file_format,
-            ),
-            self._handle_export_result,
+            FileActionScreen(title, self.service.available_formats(), fixed_format=file_format),
+            lambda result: self._handle_file_action_result(action, result),
         )
 
-    def _file_action_title(self, base_title: str, file_format: str | None) -> str:
-        if file_format is None:
-            return base_title
-        return f"{base_title} ({file_format.upper()})"
-
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        button_id = event.button.id
-        if button_id == "apply-filters":
-            self.refresh_table()
-        elif button_id == "clear-filters":
-            self.query_one("#filter-field", Select).value = "name"
-            self.query_one("#filter-value", Input).value = ""
-            self._sync_filter_placeholder()
-            self.refresh_table()
-        elif button_id == "add":
-            self.action_add_address()
-        elif button_id == "edit":
-            self.action_edit_address()
-        elif button_id == "delete":
-            self.action_delete_address()
-        elif button_id == "toolbar-import":
-            self.action_import_addresses()
-        elif button_id == "toolbar-export":
-            self.action_export_addresses()
+        match event.button.id:
+            case "apply-filters":
+                self.refresh_table()
+            case "clear-filters":
+                self.query_one("#filter-field", Select).value = DEFAULT_FILTER_FIELD
+                self.query_one("#filter-value", Input).value = ""
+                self._sync_filter_placeholder()
+                self.refresh_table()
+            case "add":
+                self.action_add_address()
+            case "edit":
+                self.action_edit_address()
+            case "delete":
+                self.action_delete_address()
+            case "toolbar-import":
+                self.action_import_addresses()
+            case "toolbar-export":
+                self.action_export_addresses()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "filter-value":
@@ -495,17 +535,12 @@ class DoostanApp(App[None]):
             self._sync_filter_placeholder()
             return
 
-        if event.select.id not in {"import-menu", "export-menu"} or event.value == Select.BLANK:
+        if event.select.id not in {"import-menu", "export-menu"} or event.value is Select.NULL:
             return
 
         file_format = str(event.value)
-        event.select.value = Select.BLANK
-
-        if event.select.id == "import-menu":
-            self.open_import_screen(file_format)
-            return
-
-        self.open_export_screen(file_format)
+        event.select.clear()
+        self.open_file_screen("import" if event.select.id == "import-menu" else "export", file_format)
 
     def on_key(self, event: events.Key) -> None:
         if event.key != "enter":
@@ -516,17 +551,20 @@ class DoostanApp(App[None]):
             self._open_details_on_row_select = True
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        self.selected_address_id = self._address_id_from_row_key(event.row_key)
+        self.selected_address_id = int(str(event.row_key.value))
         self.refresh_sidebar()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        self.selected_address_id = self._address_id_from_row_key(event.row_key)
+        self.selected_address_id = int(str(event.row_key.value))
         self.refresh_sidebar()
         if self._open_details_on_row_select:
             self._open_details_on_row_select = False
             entry = self.selected_address()
             if entry is not None:
                 self.push_screen(AddressDetailScreen(entry))
+
+    def _notify_error(self, message: str) -> None:
+        self.notify(message, severity="error", timeout=8, markup=False)
 
     def _handle_add_result(self, result: AddressFormData | None) -> None:
         if result is None:
@@ -543,12 +581,12 @@ class DoostanApp(App[None]):
                 custom=result.custom,
                 notes=result.notes,
             )
-        except (SystemExit, ValueError) as error:
-            self.notify(str(error), severity="error", timeout=8)
+        except ValueError as error:
+            self._notify_error(str(error))
             return
 
         self.refresh_table(preferred_address_id=entry.id)
-        self.notify(f"Added '{entry.name}'.")
+        self.notify(f"Added '{entry.name}'.", markup=False)
 
     def _handle_edit_result(self, result: AddressFormData | None) -> None:
         entry = self.selected_address()
@@ -568,11 +606,11 @@ class DoostanApp(App[None]):
                 notes=result.notes,
             )
         except ValueError as error:
-            self.notify(str(error), severity="error", timeout=8)
+            self._notify_error(str(error))
             return
 
         self.refresh_table(preferred_address_id=updated.id)
-        self.notify(f"Updated '{updated.name}'.")
+        self.notify(f"Updated '{updated.name}'.", markup=False)
 
     def _handle_delete_result(self, confirmed: bool | None) -> None:
         entry = self.selected_address()
@@ -581,23 +619,14 @@ class DoostanApp(App[None]):
 
         self.service.delete_address(entry.id)
         self.refresh_table()
-        self.notify(f"Deleted '{entry.name}'.")
+        self.notify(f"Deleted '{entry.name}'.", markup=False)
 
-    def _handle_import_result(self, result: FileActionData | None) -> None:
+    def _handle_file_action_result(self, action: FileAction, result: FileActionData | None) -> None:
         if result is None:
             return
 
-        self._start_file_action("import", result)
-
-    def _handle_export_result(self, result: FileActionData | None) -> None:
-        if result is None:
-            return
-
-        self._start_file_action("export", result)
-
-    def _start_file_action(self, action: str, result: FileActionData) -> None:
         path = Path(result.path).expanduser()
-        pending_message = "Scanning file..." if action == "import" else "Collecting current results..."
+        pending_message = "Scanning file…" if action == "import" else "Collecting current results…"
         title = f"{action.title()}ing {result.file_format.upper()} addresses"
         screen = FileTransferProgressScreen(title=title, subtitle=str(path), pending_message=pending_message)
 
@@ -643,7 +672,7 @@ class DoostanApp(App[None]):
             file_format=file_format,
             progress_callback=progress_callback,
         )
-        return FileActionOutcome(action="import", path=path, file_format=file_format)
+        return FileActionOutcome(action="import", path=path)
 
     @work(thread=True, group="file-actions", exit_on_error=False)
     def _run_export_job(
@@ -661,7 +690,7 @@ class DoostanApp(App[None]):
             filters=filters,
             progress_callback=progress_callback,
         )
-        return FileActionOutcome(action="export", path=path, file_format=file_format)
+        return FileActionOutcome(action="export", path=path)
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         if event.worker is not self._file_action_worker:
@@ -685,13 +714,12 @@ class DoostanApp(App[None]):
             return
 
         error = event.worker.error
-        message = str(error) if error else "The file action did not finish."
-        self.notify(message, severity="error", timeout=8)
+        self._notify_error(str(error) if error else "The file action did not finish.")
 
     def _handle_file_action_success(self, outcome: FileActionOutcome) -> None:
         if outcome.action == "import":
             self.refresh_table()
-            self.notify(f"Imported addresses from {outcome.path}.")
+            self.notify(f"Imported addresses from {outcome.path}.", markup=False)
             return
 
-        self.notify(f"Exported addresses to {outcome.path}.")
+        self.notify(f"Exported addresses to {outcome.path}.", markup=False)

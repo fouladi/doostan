@@ -62,9 +62,9 @@ uv sync --group dev
 ```
 
 This will:
-- download and pin the correct Python version (3.14, from `.python-version`)
+- download and pin the correct Python version (3.15, from `.python-version`)
 - create a `.venv` in the project root
-- install runtime dependencies (`colored`, `sqlalchemy`, `textual`)
+- install runtime dependencies (`duckdb`, `duckdb-engine`, `sqlalchemy`, `textual`)
 - install dev dependencies (`pytest`, `pytest-cov`, `ruff`, `ty`, …)
 
 ### 3. Activate the virtual environment
@@ -185,11 +185,13 @@ After any dependency change, commit both `pyproject.toml` and `uv.lock`.
    ```python
    from doost.plugins.registry import register
 
+
    class YAMLPlugin:
        format = "yaml"
 
-       def import_data(self, path, session_factory): ...
-       def export_data(self, path, addresses): ...
+       def import_data(self, path, session_factory, progress_callback=None): ...
+       def export_data(self, path, addresses, progress_callback=None): ...
+
 
    register(YAMLPlugin())
    ```

@@ -7,8 +7,6 @@ Targets:
 - doost.plugins.json_plugin._string_value non-mapping / required branches
 """
 
-from __future__ import annotations
-
 from datetime import date
 
 import pytest
@@ -71,10 +69,10 @@ def test_read_pyproject_metadata_missing_file_returns_none(monkeypatch: pytest.M
 
 
 def test_read_project_metadata_falls_back_to_installed(monkeypatch: pytest.MonkeyPatch) -> None:
-    sentinel = ProjectMetadata(version="9.9.9", author_names=("Installed Author",))
+    installed_metadata = ProjectMetadata(version="9.9.9", author_names=("Installed Author",))
     monkeypatch.setattr(metadata, "_read_pyproject_metadata", lambda: None)
-    monkeypatch.setattr(metadata, "_read_installed_metadata", lambda: sentinel)
-    assert read_project_metadata() is sentinel
+    monkeypatch.setattr(metadata, "_read_installed_metadata", lambda: installed_metadata)
+    assert read_project_metadata() is installed_metadata
 
 
 def test_read_installed_metadata_package_not_found(monkeypatch: pytest.MonkeyPatch) -> None:

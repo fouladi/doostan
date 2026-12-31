@@ -10,16 +10,12 @@ repos:
       - id: check-toml # checks toml files for parseable syntax
       - id: check-yaml # checks yaml files for parseable syntax
         args: ["--unsafe"] # Instead of loading the files, simply parse them for syntax.
-        exclude: |
-          (?x)^(
-            helm-chart/templates/docker-compose.yaml
-          )$
       - id: check-shebang-scripts-are-executable # ensures that (non-binary) files with a shebang are executable
       - id: check-vcs-permalinks # ensures that links to vcs websites are permalinks
       - id: end-of-file-fixer # ensures that a file is either empty, or ends with one newline
       - id: mixed-line-ending # replaces or checks mixed line ending
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.0 # Ruff version.
+    rev: v0.17.8 # Ruff version, keep in sync with uv.lock.
     hooks:
       - id: ruff-check # Run the linter.
         args: [--fix]

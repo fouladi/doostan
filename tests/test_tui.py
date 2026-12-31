@@ -1,9 +1,16 @@
 import asyncio
 from pathlib import Path
 
-from textual.widgets import DataTable, Input, Select, Static
+from textual.widgets import DataTable, Input, Label, Select, Static
 
-from doost.tui import AddressDetailScreen, DoostanApp, FileTransferProgressScreen
+from doost.address import Address
+from doost.tui import (
+    AddressDetailScreen,
+    AddressFormScreen,
+    DoostanApp,
+    FileTransferProgressScreen,
+    format_address_details,
+)
 
 
 def test_tui_crud_and_filter_flow(tmp_path: Path) -> None:
@@ -37,7 +44,7 @@ def test_tui_crud_and_filter_flow(tmp_path: Path) -> None:
                 "Custom",
                 "ID",
             ]
-            assert table.get_row("1") == [
+            assert [str(cell) for cell in table.get_row("1")] == [
                 "Example Person",
                 "person@example.com",
                 "1990-01-02",
@@ -46,7 +53,7 @@ def test_tui_crud_and_filter_flow(tmp_path: Path) -> None:
                 "client",
                 "1",
             ]
-            details = str(app.query_one("#details", Static).renderable)
+            details = str(app.query_one("#details", Static).content)
             assert "Example Person" in details
             assert "1990-01-02" in details
             assert "42 Example Street" in details
@@ -57,13 +64,13 @@ def test_tui_crud_and_filter_flow(tmp_path: Path) -> None:
             app.screen.query_one("#address-name", Input).value = "Changed Person"
             await pilot.click("#save")
             await pilot.pause(0.05)
-            assert "Changed Person" in str(app.query_one("#details", Static).renderable)
+            assert "Changed Person" in str(app.query_one("#details", Static).content)
 
             table.focus()
             await pilot.press("enter")
             await pilot.pause(0.05)
             assert isinstance(app.screen, AddressDetailScreen)
-            assert "Changed Person" in str(app.screen.query_one("#detail-content", Static).renderable)
+            assert "Changed Person" in str(app.screen.query_one("#detail-content", Static).content)
             await pilot.press("escape")
             await pilot.pause(0.05)
             assert not isinstance(app.screen, AddressDetailScreen)
@@ -142,7 +149,7 @@ def test_tui_format_menus_reset_and_drive_file_extension(tmp_path: Path) -> None
             export_menu = app.query_one("#export-menu", Select)
             export_menu.value = "csv"
             await pilot.pause(0.05)
-            assert export_menu.value == Select.BLANK
+            assert export_menu.value is Select.NULL
             assert app.screen.query_one("#file-path", Input).placeholder == "/path/to/file.csv"
             await pilot.press("escape")
             await pilot.pause(0.05)
@@ -150,7 +157,7 @@ def test_tui_format_menus_reset_and_drive_file_extension(tmp_path: Path) -> None
             import_menu = app.query_one("#import-menu", Select)
             import_menu.value = "html"
             await pilot.pause(0.05)
-            assert import_menu.value == Select.BLANK
+            assert import_menu.value is Select.NULL
             assert app.screen.query_one("#file-path", Input).placeholder == "/path/to/file.html"
 
     asyncio.run(scenario())
@@ -240,7 +247,7 @@ def test_tui_export_then_import_roundtrip(tmp_path: Path) -> None:
                 if table.row_count == 1:
                     break
             assert table.row_count == 1
-            assert table.get_row("1")[0] == "Export Me"
+            assert str(table.get_row("1")[0]) == "Export Me"
 
     asyncio.run(scenario())
 
@@ -293,3 +300,142 @@ def test_progress_screen_status_text_handles_pending_and_counts() -> None:
     assert screen._status_text(0, None) == "Collecting current results..."
     assert screen._status_text(1, 1) == "1 of 1 address"
     assert screen._status_text(2, 3) == "2 of 3 addresses"
+
+
+def test_tui_shows_markup_like_names_literally(tmp_path: Path) -> None:
+    """Regression: names containing markup such as ``[/]`` used to crash table and sidebar rendering."""
+
+    async def scenario() -> None:
+        app = DoostanApp(tmp_path / "doostan.db")
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.05)
+            await _add_address(pilot, app, name="Ann [/] [b]Smith", email="ann@example.com")
+
+            table = _wait_for_table(app)
+            assert str(table.get_row("1")[0]) == "Ann [/] [b]Smith"
+            assert "Ann [/] [b]Smith" in str(app.query_one("#details", Static).content)
+
+            await pilot.click("#delete")
+            await pilot.pause(0.05)
+            assert "Ann [/] [b]Smith" in str(app.screen.query_one("#modal-title", Label).content)
+
+    asyncio.run(scenario())
+
+
+def test_tui_table_subtitle_reports_count_and_filter(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = DoostanApp(tmp_path / "doostan.db")
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.05)
+            table = _wait_for_table(app)
+            assert "No addresses yet" in str(table.border_subtitle)
+
+            await _add_address(pilot, app, name="Alice", email="alice@example.com")
+            await _add_address(pilot, app, name="Bob", email="bob@example.com")
+            assert table.border_subtitle == "2 addresses"
+
+            app.query_one("#filter-value", Input).value = "ali"
+            app.refresh_table()
+            await pilot.pause(0.05)
+            assert table.row_count == 1
+            assert "1 match · Name contains" in str(table.border_subtitle)
+
+    asyncio.run(scenario())
+
+
+def test_tui_slash_focuses_search_and_enter_applies_it(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = DoostanApp(tmp_path / "doostan.db")
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.05)
+            await _add_address(pilot, app, name="Alice", email="alice@example.com")
+            await _add_address(pilot, app, name="Bob", email="bob@example.com")
+
+            await pilot.press("slash")
+            await pilot.pause(0.05)
+            assert app.focused is app.query_one("#filter-value", Input)
+
+            await pilot.press("b", "o", "enter")
+            await pilot.pause(0.05)
+            assert _wait_for_table(app).row_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_tui_address_form_submits_on_enter(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = DoostanApp(tmp_path / "doostan.db")
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.05)
+            await pilot.press("a")
+            await pilot.pause(0.05)
+            app.screen.query_one("#address-name", Input).value = "Enter Person"
+            app.screen.query_one("#address-email", Input).value = "enter@example.com"
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+
+            assert _wait_for_table(app).row_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_tui_address_form_requires_name_and_email(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = DoostanApp(tmp_path / "doostan.db")
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.05)
+            await _add_address(pilot, app, name="Only Name")
+
+            assert isinstance(app.screen, AddressFormScreen)
+            assert _wait_for_table(app).row_count == 0
+
+    asyncio.run(scenario())
+
+
+def test_tui_duplicate_address_reports_error_without_adding(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = DoostanApp(tmp_path / "doostan.db")
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.05)
+            await _add_address(pilot, app, name="Alice", email="alice@example.com")
+            await _add_address(pilot, app, name="Alice", email="alice@example.com")
+
+            assert _wait_for_table(app).row_count == 1
+            assert any("already exists" in str(item.message) for item in app._notifications)
+
+    asyncio.run(scenario())
+
+
+def test_tui_confirm_dialog_focuses_cancel(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = DoostanApp(tmp_path / "doostan.db")
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.05)
+            await _add_address(pilot, app, name="Alice", email="alice@example.com")
+            await pilot.press("d")
+            await pilot.pause(0.05)
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+
+            assert _wait_for_table(app).row_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_tui_uses_doostan_theme(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = DoostanApp(tmp_path / "doostan.db")
+        async with app.run_test() as pilot:
+            await pilot.pause(0.05)
+            assert app.theme == "doostan"
+
+    asyncio.run(scenario())
+
+
+def test_format_address_details_marks_empty_values() -> None:
+    entry = Address(None, "Alice", "a@example.com", None, "", "", "", "", "")
+
+    lines = str(format_address_details(entry)).splitlines()
+
+    assert lines[0] == "Name     Alice"
+    assert lines[2] == "Birthday —"

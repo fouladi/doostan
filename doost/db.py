@@ -1,4 +1,4 @@
-from sqlalchemy import String, cast, create_engine, delete, select
+from sqlalchemy import Select, String, cast, create_engine, delete, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -7,46 +7,24 @@ from .models import Addresses, Base
 
 
 def create_engine_and_session(db_path: str) -> tuple[Engine, sessionmaker[Session]]:
-    """Open the DuckDB database and build a session factory.
+    """Open the DuckDB database, create the schema if needed and build a session factory.
 
     The database file is created automatically when the engine connects.
 
     Returns:
         A tuple of (engine, session_factory).
     """
-    engine = create_engine(f"duckdb:///{db_path}", future=True)
-    _ensure_schema(engine)
+    engine = create_engine(f"duckdb:///{db_path}")
+    Base.metadata.create_all(engine)
     return engine, sessionmaker(engine, expire_on_commit=False)
 
 
-def create_database(db_path: str) -> None:
-    """Create the Doostan database schema.
-
-    This operation is idempotent and safe to call multiple times.
-    Args:
-        db_path: Path to the DuckDB database file.
-    """
-    engine = create_engine(f"duckdb:///{db_path}", future=True)
-    try:
-        _ensure_schema(engine)
-    finally:
-        engine.dispose()
-
-
-def _ensure_schema(engine: Engine) -> None:
-    Base.metadata.create_all(engine)
-    with engine.begin() as connection:
-        columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(addresses)")}
-        if columns and "birthday" not in columns:
-            connection.exec_driver_sql("ALTER TABLE addresses ADD COLUMN birthday DATE")
-
-
-def _pattern(value: str, is_strict: bool) -> str:
-    return value if is_strict else f"%{value}%"
+def _contains(value: str) -> str:
+    return f"%{value}%"
 
 
 def _apply_filters(
-    stmt,
+    stmt: Select[Addresses],
     *,
     name: str | None = None,
     email: str | None = None,
@@ -56,97 +34,24 @@ def _apply_filters(
     birthday: str | None = None,
     custom: str | None = None,
     notes: str | None = None,
-    is_strict: bool = False,
-):
+) -> Select[Addresses]:
     if name is not None:
-        stmt = stmt.where(Addresses.name.ilike(_pattern(name, is_strict)))
+        stmt = stmt.where(Addresses.name.ilike(_contains(name)))
     if email is not None:
-        stmt = stmt.where(Addresses.email.ilike(_pattern(email, is_strict)))
+        stmt = stmt.where(Addresses.email.ilike(_contains(email)))
     if address is not None:
-        stmt = stmt.where(Addresses.address.ilike(_pattern(address, is_strict)))
+        stmt = stmt.where(Addresses.address.ilike(_contains(address)))
     if phone is not None:
-        stmt = stmt.where(Addresses.phone.ilike(_pattern(phone, is_strict)))
+        stmt = stmt.where(Addresses.phone.ilike(_contains(phone)))
     if mobile is not None:
-        stmt = stmt.where(Addresses.mobile.ilike(_pattern(mobile, is_strict)))
+        stmt = stmt.where(Addresses.mobile.ilike(_contains(mobile)))
     if birthday is not None:
-        stmt = stmt.where(cast(Addresses.birthday, String).ilike(_pattern(birthday, is_strict)))
+        stmt = stmt.where(cast(Addresses.birthday, String).ilike(_contains(birthday)))
     if custom is not None:
-        stmt = stmt.where(Addresses.custom.ilike(_pattern(custom, is_strict)))
+        stmt = stmt.where(Addresses.custom.ilike(_contains(custom)))
     if notes is not None:
-        stmt = stmt.where(Addresses.notes.ilike(_pattern(notes, is_strict)))
+        stmt = stmt.where(Addresses.notes.ilike(_contains(notes)))
     return stmt
-
-
-def get_address_by_id(session: Session, address_id: int) -> Address:
-    """Retrieve an address entry by its unique ID.
-
-    Args:
-        session: Active SQLAlchemy session.
-        address_id: Unique identifier of the address entry.
-    Returns:
-        The matching Address object.
-    Raises:
-        ValueError: If no address with the given ID exists.
-    """
-    row = session.get(Addresses, address_id)
-    if not row:
-        raise ValueError(f"Address with id={address_id} not found.")
-    return row.to_dataclass()
-
-
-def get_addresses_by_name(
-    session: Session,
-    query_string: str = "",
-    is_strict: bool = False,
-) -> list[Address]:
-    """Retrieve address entries matching a name pattern.
-
-    Args:
-        session: Active SQLAlchemy session.
-        query_string: Name search string.
-        is_strict: If True, match exact name.
-    Returns:
-        A list of matching address entries.
-    """
-    stmt = select(Addresses).where(Addresses.name.ilike(_pattern(query_string, is_strict)))
-    return [row.to_dataclass() for row in session.scalars(stmt)]
-
-
-def get_addresses_by_email(
-    session: Session,
-    query_string: str = "",
-    is_strict: bool = False,
-) -> list[Address]:
-    """Retrieve address entries matching an email pattern.
-
-    Args:
-        session: Active SQLAlchemy session.
-        query_string: Email search string.
-        is_strict: If True, match exact email.
-    Returns:
-        A list of matching address entries.
-    """
-    stmt = select(Addresses).where(Addresses.email.ilike(_pattern(query_string, is_strict)))
-    return [row.to_dataclass() for row in session.scalars(stmt)]
-
-
-def get_addresses_by_phone(
-    session: Session,
-    query_string: str = "",
-    is_strict: bool = False,
-) -> list[Address]:
-    """Retrieve address entries matching a phone or mobile pattern.
-
-    Args:
-        session: Active SQLAlchemy session.
-        query_string: Phone search string.
-        is_strict: If True, require exact phone or mobile matches.
-    Returns:
-        A list of matching address entries.
-    """
-    pattern = _pattern(query_string, is_strict)
-    stmt = select(Addresses).where(Addresses.phone.ilike(pattern) | Addresses.mobile.ilike(pattern))
-    return [row.to_dataclass() for row in session.scalars(stmt)]
 
 
 def get_addresses_by_filter(
@@ -159,11 +64,11 @@ def get_addresses_by_filter(
     birthday: str | None = None,
     custom: str | None = None,
     notes: str | None = None,
-    is_strict: bool = False,
 ) -> list[Address]:
-    """Retrieve addresses matching combined filter criteria.
+    """Retrieve addresses whose fields contain the given values (case-insensitive).
 
-    All provided filters are combined using logical AND.
+    All provided filters are combined using logical AND. Without any filter
+    every address is returned.
 
     Args:
         session: Active SQLAlchemy session.
@@ -175,9 +80,8 @@ def get_addresses_by_filter(
         birthday: Optional birthday filter in ISO format.
         custom: Optional custom field filter.
         notes: Optional notes filter.
-        is_strict: If True, use exact matching.
     Returns:
-        A list of matching addresses, or an empty list if no filters matched.
+        A list of matching addresses.
     """
     stmt = _apply_filters(
         select(Addresses),
@@ -189,7 +93,6 @@ def get_addresses_by_filter(
         birthday=birthday,
         custom=custom,
         notes=notes,
-        is_strict=is_strict,
     )
     return [row.to_dataclass() for row in session.scalars(stmt)]
 
@@ -245,18 +148,6 @@ def delete_address_by_id(session: Session, address_id: int) -> None:
         address_id: ID of the address entry to delete.
     """
     session.execute(delete(Addresses).where(Addresses.id == address_id))
-    session.commit()
-
-
-def delete_address_by_name(session: Session, name: str, email: str) -> None:
-    """Delete an address entry by name and email.
-
-    Args:
-        session: Active SQLAlchemy session.
-        name: Contact name.
-        email: Contact email.
-    """
-    session.execute(delete(Addresses).where(Addresses.name == name).where(Addresses.email == email))
     session.commit()
 
 

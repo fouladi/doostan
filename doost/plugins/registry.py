@@ -13,7 +13,7 @@ def get(format_name: str) -> ImportExportPlugin:
     try:
         return _PLUGINS[format_name]
     except KeyError:
-        raise ValueError(f"Unknown file format: {format_name}")
+        raise ValueError(f"Unknown file format: {format_name}") from None
 
 
 def available_formats() -> list[str]:

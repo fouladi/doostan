@@ -70,7 +70,7 @@ python doostan.py --version
 
 ## Main Workflows
 
-- Search addresses by `Full name`, `Email`, `Birthday`, `Phone`,
+- Search addresses by `Name`, `Email`, `Birthday`, `Phone`,
   `Mobile`, `Address`, or `Custom`
 - Apply or clear the current search from the sidebar
 - Add, edit, and delete addresses with modal forms
@@ -80,6 +80,7 @@ python doostan.py --version
 
 ## Keyboard Shortcuts
 
+- `/`: jump to the search field
 - `a`: add address
 - `e`: edit selected address
 - `d`: delete selected address
@@ -87,6 +88,7 @@ python doostan.py --version
 - `x`: export current results
 - `r`: refresh
 - `q`: quit
+- `ctrl+p`: command palette, including a theme switcher
 
 ## Documentation
 

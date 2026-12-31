@@ -63,15 +63,11 @@ rows, which keeps `id` auto-assignment working as expected.
 
 [`doost/db.py`](../doost/db.py) exposes focused database operations:
 
-- `get_address_by_id`
-- `get_addresses_by_name`
-- `get_addresses_by_email`
-- `get_addresses_by_phone`
-- `get_addresses_by_filter`
+- `create_engine_and_session` (also creates the schema if it is missing)
+- `get_addresses_by_filter` (case-insensitive "contains" match, all filters combined with AND)
 - `insert_address`
 - `update_address`
 - `delete_address_by_id`
-- `delete_address_by_name`
 
 The DB layer rejects identical duplicate address rows and returns
 dataclass instances back to the caller.
@@ -80,9 +76,8 @@ dataclass instances back to the caller.
 
 [`doost/services.py`](../doost/services.py) provides the main application API:
 
-- `AddressService.initialize_database()`
+- `AddressService(db_path)` opens the database and creates the schema if needed
 - `AddressService.list_addresses(filters=None)`
-- `AddressService.get_address(id)`
 - `AddressService.add_address(...)`
 - `AddressService.update_address(id, ...)`
 - `AddressService.delete_address(id)`
@@ -109,21 +104,33 @@ sidebar field into `AddressFilters` at a time.
 [`doost/tui.py`](../doost/tui.py) keeps the interaction model applied to
 address records:
 
-- A sidebar with selected-record details, result count, search controls,
-  and import/export menus
-- A search row with a dropdown for `Full name`, `Email`, `Birthday`,
+- A sidebar with three bordered panels: `Selected` (details of the
+  highlighted record), `Search`, and `Files` (import/export menus)
+- A search row with a dropdown for `Name`, `Email`, `Birthday`,
   `Phone`, `Mobile`, `Address`, or `Custom`, plus one value input
 - `Apply` and `Clear` actions for the current search term
 - A main table showing `Name`, `Email`, `Birthday`, `Phone`, `Mobile`,
-  `Custom`, and `ID`
+  `Custom`, and `ID`. The table's bottom border shows the result count
+  and the active search.
 - Modal screens for add, edit, delete confirmation, file actions, and
-  progress reporting
+  progress reporting. The address form uses a two-column layout with the
+  field name in each input's border; `Enter` saves.
+
+Styling lives in [`doost/tui.tcss`](../doost/tui.tcss) and uses only theme
+variables (`$primary`, `$surface`, ...). The palette is the `doostan`
+theme defined in `tui.py`; other built-in Textual themes can be picked from
+the command palette (`ctrl+p`).
+
+User data is always rendered as plain text (`Content`/`Text` objects or
+`markup=False`), so values such as `[b]` or `[/]` in a name are shown
+literally instead of being interpreted as Textual markup.
 
 This design keeps the primary view compact while still exposing the full
 address record in the selected-item details panel and modal screens.
 
 Key bindings:
 
+- `/`: focus the search field
 - `a`: add address
 - `e`: edit selected address
 - `d`: delete selected address
@@ -154,7 +161,6 @@ The test suite covers:
 - service behavior and plugin delegation
 - CSV / JSON / HTML / vCard import-export plugins
 - TUI CRUD and dialog flows
-- terminal table formatting
 
 Run everything with:
 

@@ -3,8 +3,6 @@ from pathlib import Path
 
 from doost.metadata import read_project_metadata
 
-DEFAULT_BG_COLOR = "#303030"
-
 
 def build_launcher_parser() -> ArgumentParser:
     """Build the CLI parser for launching the Textual application."""

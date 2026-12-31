@@ -1,10 +1,9 @@
-"""Tests for pw/db.py."""
+"""Tests for doost/db.py."""
 
 from collections.abc import Generator
 from datetime import date
 from pathlib import Path
 
-import duckdb
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -16,7 +15,7 @@ from doost.models import Base
 
 @pytest.fixture
 def session() -> Generator[Session]:
-    engine = create_engine("duckdb:///:memory:", future=True)
+    engine = create_engine("duckdb:///:memory:")
     Base.metadata.create_all(engine)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
     current_session = SessionLocal()
@@ -55,75 +54,38 @@ def _insert(
     )
 
 
-def test_create_database_is_idempotent(tmp_path: Path) -> None:
+def test_create_engine_and_session_is_idempotent(tmp_path: Path) -> None:
     db_path = str(tmp_path / "test.db")
-    db.create_database(db_path)
-    db.create_database(db_path)
+    for _ in range(2):
+        engine, session_factory = db.create_engine_and_session(db_path)
+        with session_factory() as session:
+            assert db.get_addresses_by_filter(session) == []
+        engine.dispose()
 
 
-def test_create_database_migrates_existing_addresses_table(tmp_path: Path) -> None:
-    db_path = tmp_path / "legacy.db"
-    connection = duckdb.connect(str(db_path))
-    try:
-        connection.execute(
-            """
-            CREATE TABLE addresses (
-                id INTEGER PRIMARY KEY,
-                name VARCHAR NOT NULL,
-                email VARCHAR NOT NULL,
-                address VARCHAR NOT NULL DEFAULT '',
-                phone VARCHAR NOT NULL DEFAULT '',
-                mobile VARCHAR NOT NULL DEFAULT '',
-                custom VARCHAR NOT NULL DEFAULT '',
-                notes VARCHAR NOT NULL DEFAULT ''
-            )
-            """
-        )
-    finally:
-        connection.close()
+def test_create_engine_and_session_keeps_existing_rows(tmp_path: Path) -> None:
+    db_path = str(tmp_path / "test.db")
+    engine, session_factory = db.create_engine_and_session(db_path)
+    with session_factory() as session:
+        _insert(session, "Alice", "alice@example.com")
+    engine.dispose()
 
-    db.create_database(str(db_path))
-
-    connection = duckdb.connect(str(db_path))
-    try:
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(addresses)").fetchall()}
-    finally:
-        connection.close()
-
-    assert "birthday" in columns
+    engine, session_factory = db.create_engine_and_session(db_path)
+    with session_factory() as session:
+        assert [item.name for item in db.get_addresses_by_filter(session)] == ["Alice"]
+    engine.dispose()
 
 
-def test_get_addresses_by_email_fuzzy(session: Session) -> None:
-    _insert(session, "Alice", "alice@example.com", custom="friend")
-    _insert(session, "Bob", "bob@work.example", custom="vendor")
-
-    results = db.get_addresses_by_email(session, "example.com")
-    assert len(results) == 1
-    assert results[0].email == "alice@example.com"
-
-
-def test_get_addresses_by_email_strict(session: Session) -> None:
+def test_get_addresses_by_filter_without_filters_returns_all(session: Session) -> None:
     _insert(session, "Alice", "alice@example.com")
+    _insert(session, "Bob", "bob@example.com")
 
-    results = db.get_addresses_by_email(session, "alice@example.com", is_strict=True)
-    assert len(results) == 1
+    results = db.get_addresses_by_filter(session)
 
-    results = db.get_addresses_by_email(session, "example.com", is_strict=True)
-    assert results == []
-
-
-def test_get_addresses_by_phone_matches_phone_or_mobile(session: Session) -> None:
-    _insert(session, "Alice", "alice@example.com", phone="1000")
-    _insert(session, "Bob", "bob@example.com", mobile="2000")
-
-    phone_results = db.get_addresses_by_phone(session, "1000", is_strict=True)
-    mobile_results = db.get_addresses_by_phone(session, "2000", is_strict=True)
-
-    assert [item.name for item in phone_results] == ["Alice"]
-    assert [item.name for item in mobile_results] == ["Bob"]
+    assert sorted(item.name for item in results) == ["Alice", "Bob"]
 
 
-def test_get_addresses_by_filter_strict(session: Session) -> None:
+def test_get_addresses_by_filter_combines_fields(session: Session) -> None:
     _insert(
         session,
         "Alice Adams",
@@ -134,17 +96,16 @@ def test_get_addresses_by_filter_strict(session: Session) -> None:
     )
     _insert(session, "Alice Baker", "alice@work.example", custom="work", address="Second Street 2")
 
-    results = db.get_addresses_by_filter(session, name="Alice Adams", is_strict=True)
-    assert len(results) == 1
-    assert results[0].email == "alice@example.com"
+    results = db.get_addresses_by_filter(session, name="alice adams")
+    assert [item.email for item in results] == ["alice@example.com"]
 
-    results = db.get_addresses_by_filter(session, custom="family", address="Main Street 1", is_strict=True)
-    assert len(results) == 1
+    results = db.get_addresses_by_filter(session, custom="fam", address="Main")
+    assert [item.name for item in results] == ["Alice Adams"]
 
-    results = db.get_addresses_by_filter(session, birthday="1990-01-02", is_strict=True)
-    assert len(results) == 1
+    results = db.get_addresses_by_filter(session, birthday="1990-01")
+    assert [item.name for item in results] == ["Alice Adams"]
 
-    results = db.get_addresses_by_filter(session, custom="fam", is_strict=True)
+    results = db.get_addresses_by_filter(session, name="Alice", custom="family", address="Second")
     assert results == []
 
 
@@ -166,22 +127,21 @@ def test_insert_address_rejects_identical_duplicates(session: Session) -> None:
         db.insert_address(session, entry)
 
 
-def test_delete_address_by_name(session: Session) -> None:
+def test_delete_address_by_id(session: Session) -> None:
+    alice = _insert(session, "Alice", "alice@example.com")
+    _insert(session, "Bob", "bob@example.com")
+
+    db.delete_address_by_id(session, alice.id or 0)
+
+    assert [item.name for item in db.get_addresses_by_filter(session)] == ["Bob"]
+
+
+def test_delete_address_by_id_unknown_id_is_safe(session: Session) -> None:
     _insert(session, "Alice", "alice@example.com")
 
-    db.delete_address_by_name(session, "Alice", "alice@example.com")
+    db.delete_address_by_id(session, 4242)
 
-    results = db.get_addresses_by_name(session)
-    assert results == []
-
-
-def test_delete_address_by_name_no_match_is_safe(session: Session) -> None:
-    _insert(session, "Alice", "alice@example.com")
-
-    db.delete_address_by_name(session, "Nobody", "nobody@example.com")
-
-    results = db.get_addresses_by_name(session)
-    assert len(results) == 1
+    assert len(db.get_addresses_by_filter(session)) == 1
 
 
 def test_update_address_not_found_raises(session: Session) -> None:
@@ -207,13 +167,13 @@ def test_get_addresses_by_filter_phone_mobile_notes(session: Session) -> None:
     _insert(session, "Alice", "alice@example.com", phone="1000", mobile="9000", notes="prefers email")
     _insert(session, "Bob", "bob@example.com", phone="2000", mobile="8000", notes="call after 5pm")
 
-    by_phone = db.get_addresses_by_filter(session, phone="1000", is_strict=True)
+    by_phone = db.get_addresses_by_filter(session, phone="1000")
     assert [item.name for item in by_phone] == ["Alice"]
 
-    by_mobile = db.get_addresses_by_filter(session, mobile="8000", is_strict=True)
+    by_mobile = db.get_addresses_by_filter(session, mobile="8000")
     assert [item.name for item in by_mobile] == ["Bob"]
 
-    by_notes = db.get_addresses_by_filter(session, notes="%email%")
+    by_notes = db.get_addresses_by_filter(session, notes="EMAIL")
     assert [item.name for item in by_notes] == ["Alice"]
 
 
@@ -221,13 +181,8 @@ def test_get_addresses_by_filter_email_branch(session: Session) -> None:
     _insert(session, "Alice", "alice@example.com")
     _insert(session, "Bob", "bob@work.example")
 
-    results = db.get_addresses_by_filter(session, email="alice@example.com", is_strict=True)
+    results = db.get_addresses_by_filter(session, email="@example.com")
     assert [item.name for item in results] == ["Alice"]
-
-
-def test_get_address_by_id_not_found_raises(session: Session) -> None:
-    with pytest.raises(ValueError, match="not found"):
-        db.get_address_by_id(session, 4242)
 
 
 def test_update_address_rejects_duplicate(session: Session) -> None:

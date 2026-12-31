@@ -35,7 +35,8 @@ class JSONPlugin:
         data = json.loads(path.read_text(encoding="utf-8"))
 
         if not isinstance(data, list):
-            raise ValueError("Invalid JSON format")
+            # A wrong top-level type is malformed file content, so callers get ValueError like for other bad input.
+            raise ValueError("Invalid JSON format")  # noqa: TRY004
 
         total = len(data)
         report_progress(progress_callback, 0, total)

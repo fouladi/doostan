@@ -6,10 +6,8 @@ from doost.services import AddressFilters, AddressService
 
 
 def test_service_crud_and_filtering(tmp_path: Path) -> None:
-    service = AddressService(tmp_path / "peywand.db")
+    service = AddressService(tmp_path / "doostan.db")
     try:
-        service.initialize_database()
-
         first = service.add_address(
             name="Hacker News",
             email="hn@example.com",
@@ -47,8 +45,7 @@ def test_service_crud_and_filtering(tmp_path: Path) -> None:
         )
         assert updated.name == "HN"
 
-        fetched = service.get_address(first.id or 0)
-        assert fetched.notes == "Updated note"
+        assert [item.notes for item in service.list_addresses(AddressFilters(name="HN"))] == ["Updated note"]
 
         service.delete_address(first.id or 0)
         assert [item.name for item in service.list_addresses()] == ["Python"]
@@ -60,7 +57,6 @@ def test_service_export_and_import_json(tmp_path: Path) -> None:
     source = AddressService(tmp_path / "source.db")
     target = AddressService(tmp_path / "target.db")
     try:
-        source.initialize_database()
         source.add_address(
             name="Example",
             email="example@example.com",
@@ -76,7 +72,6 @@ def test_service_export_and_import_json(tmp_path: Path) -> None:
         source.export_addresses(path=export_path, file_format="json")
         assert export_path.exists()
 
-        target.initialize_database()
         target.import_addresses(path=export_path, file_format="json")
 
         imported = target.list_addresses()
@@ -88,7 +83,7 @@ def test_service_export_and_import_json(tmp_path: Path) -> None:
 
 
 def test_service_available_formats_includes_vcard(tmp_path: Path) -> None:
-    service = AddressService(tmp_path / "peywand.db")
+    service = AddressService(tmp_path / "doostan.db")
     try:
         assert "vcard" in service.available_formats()
     finally:
@@ -96,7 +91,7 @@ def test_service_available_formats_includes_vcard(tmp_path: Path) -> None:
 
 
 def test_service_passes_progress_callback_to_plugins(tmp_path: Path, monkeypatch) -> None:
-    service = AddressService(tmp_path / "peywand.db")
+    service = AddressService(tmp_path / "doostan.db")
     import_events: list[tuple[int, int | None]] = []
     export_events: list[tuple[int, int | None]] = []
 
@@ -159,18 +154,9 @@ def test_service_passes_progress_callback_to_plugins(tmp_path: Path, monkeypatch
     assert export_events == [(2, 4)]
 
 
-def test_address_filters_has_filters_false_when_empty() -> None:
-    assert AddressFilters().has_filters() is False
-
-
-def test_address_filters_has_filters_true_when_set() -> None:
-    assert AddressFilters(email="alice@example.com").has_filters() is True
-
-
 def test_list_addresses_with_no_filters_returns_all(tmp_path: Path) -> None:
-    service = AddressService(tmp_path / "peywand.db")
+    service = AddressService(tmp_path / "doostan.db")
     try:
-        service.initialize_database()
         service.add_address(
             name="Alpha",
             email="alpha@example.com",
@@ -200,9 +186,8 @@ def test_list_addresses_with_no_filters_returns_all(tmp_path: Path) -> None:
 
 
 def test_list_addresses_with_filters_no_match_returns_empty(tmp_path: Path) -> None:
-    service = AddressService(tmp_path / "peywand.db")
+    service = AddressService(tmp_path / "doostan.db")
     try:
-        service.initialize_database()
         service.add_address(
             name="Alpha",
             email="alpha@example.com",

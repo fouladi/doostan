@@ -1,4 +1,4 @@
-"""Tests for pw/util.py — covers previously uncovered lines 10-24:
+"""Tests for doost/util.py:
 
 - build_launcher_parser() default db-path
 - build_launcher_parser() --db-path override
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from doost.util import DEFAULT_BG_COLOR, build_launcher_parser
+from doost.util import build_launcher_parser
 
 
 def test_default_db_path() -> None:
@@ -50,7 +50,3 @@ def test_help_includes_version_and_authors(capsys: pytest.CaptureFixture[str]) -
     assert project["version"] in captured.out
     for author in project["authors"]:
         assert author["name"] in captured.out
-
-
-def test_default_bg_color_is_defined() -> None:
-    assert DEFAULT_BG_COLOR == "#303030"

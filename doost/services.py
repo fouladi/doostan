@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -22,28 +20,10 @@ class AddressFilters:
     custom: str = ""
     notes: str = ""
 
-    def has_filters(self) -> bool:
-        return any(
-            [
-                self.name,
-                self.email,
-                self.birthday,
-                self.address,
-                self.phone,
-                self.mobile,
-                self.custom,
-                self.notes,
-            ]
-        )
-
 
 class AddressService:
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
         self._engine, self.session_factory = db.create_engine_and_session(str(db_path))
-
-    def initialize_database(self) -> None:
-        db.create_database(str(self.db_path))
 
     def list_addresses(self, filters: AddressFilters | None = None) -> list[Address]:
         current_filters = filters or AddressFilters()
@@ -59,14 +39,8 @@ class AddressService:
                 custom=current_filters.custom or None,
                 notes=current_filters.notes or None,
             )
-            if not rows and not current_filters.has_filters():
-                rows = db.get_addresses_by_name(session)
 
-        return sorted(rows or [], key=lambda item: (item.name.casefold(), item.email.casefold()))
-
-    def get_address(self, address_id: int) -> Address:
-        with self.session_factory() as session:
-            return db.get_address_by_id(session, address_id)
+        return sorted(rows, key=lambda item: (item.name.casefold(), item.email.casefold()))
 
     def add_address(
         self,

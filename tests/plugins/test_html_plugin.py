@@ -164,14 +164,14 @@ def test_html_export(tmp_path):
 
     lines = out.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
-    assert (
+    assert lines[0] == (
         '<li data-name="Alice" data-email="alice@example.com" data-birthday="1990-01-02" data-phone="111" '
         'data-mobile="211" data-custom="family" data-notes="Primary">Main Street 1</li>'
-    ) == lines[0]
-    assert (
+    )
+    assert lines[1] == (
         '<li data-name="Bob" data-email="bob@example.com" data-birthday="" data-phone="" '
         'data-mobile="" data-custom="" data-notes="">Second Street 2</li>'
-    ) == lines[1]
+    )
 
 
 def test_html_export_empty(tmp_path):
